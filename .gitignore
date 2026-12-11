@@ -1,0 +1,31 @@
+# build output
+/target
+**/*.rs.bk
+
+# logs and local data
+*.log
+*.pdb
+peekpot-preview/
+preview*.png
+!docs/preview-*.png
+
+# secrets / environment (nothing here uses them; guard against accidents)
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+*.crt
+secrets.*
+credentials*.json
+history.json
+settings.json
+
+# editor, OS and tool folders
+.vscode/
+.idea/
+.claude/
+.DS_Store
+Thumbs.db
+desktop.ini
