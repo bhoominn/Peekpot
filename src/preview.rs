@@ -34,6 +34,7 @@ fn demo_view() -> View {
     let store = Store { file: File { first_seen: Utc::now() - Duration::days(20), days } };
     View {
         status: "Claude Code is running · you’re watching".into(),
+        paused: false,
         running: true,
         waiting: false,
         bucket: Some(Bucket::Watching),
@@ -49,6 +50,7 @@ fn real_view() -> View {
     let now = store::local(crate::rule::now());
     View {
         status: sample.status(),
+        paused: false,
         running: !sample.running().is_empty(),
         waiting: !sample.waiting().is_empty(),
         bucket: (!sample.turns.is_empty()).then_some(sample.bucket),
@@ -144,7 +146,7 @@ pub fn run(dir: &str, demo: bool) {
     let margin = (56.0 * scale) as u32;
     let _ = std::fs::create_dir_all(dir);
     for dark in [true, false] {
-        let st = UiState { t: 1.2, hover: None, login: true, awake: true, opaque: false };
+        let st = UiState { t: 1.2, hover: None, login: true, awake: true, opaque: false, glass: crate::settings::Glass::Smoked };
         let frame = render::render(&view, &st, dark, scale);
         let (fw, fh) = (frame.pixmap.width(), frame.pixmap.height());
         let mut wall = wallpaper(fw + margin * 2, fh + margin * 2, dark);
@@ -155,7 +157,7 @@ pub fn run(dir: &str, demo: bool) {
         println!("Wrote {} (compose {} ms)", path.display(), t0.elapsed().as_millis());
     }
     // how long a frame takes: the still layer is drawn when something changes, the overlay on every animation frame
-    let st = UiState { t: 1.0, hover: None, login: true, awake: true, opaque: false };
+    let st = UiState { t: 1.0, hover: None, login: true, awake: true, opaque: false, glass: crate::settings::Glass::Smoked };
     let t0 = std::time::Instant::now();
     let mut base = render::render_base_frame(&view, &st, true, 1.75);
     println!("Still layer at 175%: {} ms", t0.elapsed().as_millis());
@@ -166,6 +168,29 @@ pub fn run(dir: &str, demo: bool) {
     }
     println!("Animation frame at 175%: {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0 / 20.0);
     base.hits.clear();
+    // the settings window, light and dark, top and bottom of its scroll
+    for dark in [true, false] {
+        for (name, scroll, explain) in [("", 0.0, false), ("-2", 10_000.0, true)] {
+            let st = crate::settings_view::SState {
+                scroll,
+                hover: None,
+                login: true,
+                opaque: false,
+                dark,
+                confirm: crate::settings_view::Confirm::None,
+                explain,
+                path: "C:\\Users\\you\\AppData\\Roaming\\Peekpot".into(),
+                cfg: crate::settings::Settings::default(),
+            };
+            let f = crate::settings_view::render(&st, scale);
+            let (fw, fh) = (f.pixmap.width(), f.pixmap.height());
+            let mut wall = wallpaper(fw + margin * 2, fh + margin * 2, dark);
+            compose(&f.pixmap, &mut wall, margin as i32, margin as i32, scale, dark);
+            let path = std::path::Path::new(dir).join(format!("settings-{}{}.png", if dark { "dark" } else { "light" }, name));
+            wall.save_png(&path).expect("write settings preview");
+            println!("Wrote {} (content {} px)", path.display(), f.content_h);
+        }
+    }
     let icon = std::path::Path::new(dir).join("icon.png");
     crate::pot::app_icon(256).save_png(&icon).expect("write icon");
     println!("Wrote {}", icon.display());

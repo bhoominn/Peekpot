@@ -14,6 +14,10 @@ mod procs;
 mod render;
 mod rule;
 mod sample;
+mod sampler;
+mod settings;
+mod settings_ui;
+mod settings_view;
 mod store;
 mod sys;
 mod text;
@@ -29,7 +33,16 @@ use windows::Win32::System::Threading::CreateMutexW;
 fn print_now() {
     let now = rule::now();
     let mut logs = logs::AgentLogs::new();
+    // where a sample's time goes
+    let t0 = std::time::Instant::now();
+    let procs = procs::Processes::snapshot();
+    let t_procs = t0.elapsed();
+    let t1 = std::time::Instant::now();
+    let _ = logs.turns(now, &procs);
+    let t_logs = t1.elapsed();
+    let t2 = std::time::Instant::now();
     let s = sample::Sample::take(&mut logs, now, false);
+    println!("Timing:          processes {} ms, logs {} ms, whole sample {} ms", t_procs.as_millis(), t_logs.as_millis(), t2.elapsed().as_millis());
     let store = Store::load();
     let t = store.totals(&store::day_key(store::local(now)));
     let list = |v: &[&logs::Turn]| if v.is_empty() { "none".to_string() } else { sample::Sample::names(v).join(", ") };
@@ -69,6 +82,7 @@ fn write_icon(path: &str) {
 }
 
 fn main() {
+    settings::init();
     let args: Vec<String> = std::env::args().collect();
     let flag_value = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).cloned();
     if args.iter().any(|a| a == "--now") {
@@ -97,6 +111,6 @@ fn main() {
             println!("{} is already running.", store::APP_NAME);
             return;
         }
-        ui::run(trace, args.iter().any(|a| a == "--open"));
+        ui::run(trace, args.iter().any(|a| a == "--open"), args.iter().any(|a| a == "--settings"));
     }
 }

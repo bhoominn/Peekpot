@@ -1,7 +1,7 @@
 //! History: %APPDATA%\Peekpot\history.json (first-seen time plus seconds per bucket per day).
 //! `days` maps "yyyy-MM-dd" to seconds per bucket, plus "agents": seconds any agent was running.
 
-use crate::rule::{Bucket, DAY_START_HOUR};
+use crate::rule::Bucket;
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -29,9 +29,18 @@ pub struct File {
     pub days: BTreeMap<String, BTreeMap<String, i64>>,
 }
 
-pub fn data_dir() -> PathBuf {
+/// `%APPDATA%\Peekpot`: where settings live, and the history unless you moved it.
+pub fn default_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join(APP_NAME)
+}
+
+/// The folder holding `history.json`.
+pub fn data_dir() -> PathBuf {
+    match crate::settings::get().data_dir {
+        Some(d) if !d.trim().is_empty() => PathBuf::from(d),
+        _ => default_dir(),
+    }
 }
 
 pub fn history_path() -> PathBuf {
@@ -78,7 +87,11 @@ impl Store {
 
 /// The calendar day a moment belongs to: 2 AM on Friday still belongs to Thursday.
 pub fn day_of(t: DateTime<Local>) -> NaiveDate {
-    (t - Duration::hours(DAY_START_HOUR)).date_naive()
+    day_of_with(t, crate::settings::day_start_hour())
+}
+
+pub fn day_of_with(t: DateTime<Local>, start_hour: i64) -> NaiveDate {
+    (t - Duration::hours(start_hour)).date_naive()
 }
 
 pub fn day_key(t: DateTime<Local>) -> String {
@@ -195,6 +208,13 @@ mod tests {
         assert_eq!(day_key(t), "2026-12-10");
         let t = Local.with_ymd_and_hms(2026, 12, 11, 5, 0, 0).unwrap();
         assert_eq!(day_key(t), "2026-12-11");
+    }
+
+    #[test]
+    fn day_start_is_adjustable() {
+        let t = Local.with_ymd_and_hms(2026, 12, 11, 2, 0, 0).unwrap();
+        assert_eq!(day_of_with(t, 0).to_string(), "2026-12-11");
+        assert_eq!(day_of_with(t, 3).to_string(), "2026-12-10");
     }
 
     #[test]

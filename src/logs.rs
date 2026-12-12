@@ -39,7 +39,11 @@ impl AgentLogs {
     /// Sessions with a turn in progress right now, each running or waiting on you.
     pub fn turns(&mut self, now: f64, processes: &Processes) -> Vec<Turn> {
         let mut out = Vec::new();
+        let cfg = crate::settings::get();
         for (agent, root, claude) in [("Claude Code", [".claude", "projects"], true), ("Codex", [".codex", "sessions"], false)] {
+            if (claude && !cfg.track_claude) || (!claude && !cfg.track_codex) {
+                continue;
+            }
             let mut logs: Vec<(String, f64)> = recent_logs(&self.home.join(root[0]).join(root[1]), claude, now).into_iter().collect();
             logs.sort_by(|a, b| a.0.cmp(&b.0));
             for (log, last_write) in logs {
@@ -143,7 +147,8 @@ fn recent_logs(root: &Path, claude: bool, now: f64) -> HashMap<String, f64> {
             if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
                 continue;
             }
-            let Some(m) = mtime(&path) else { continue };
+            // the directory listing already carries the write time on Windows, so this costs no extra syscall
+            let Some(m) = entry.metadata().ok().and_then(|md| md.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()) else { continue };
             if now - m >= horizon {
                 continue;
             }

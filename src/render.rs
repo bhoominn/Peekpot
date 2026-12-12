@@ -4,6 +4,7 @@
 use crate::gfx::{self, alpha};
 use crate::pot::{self, Rgba};
 use crate::rule::Bucket;
+use crate::settings::Glass;
 use crate::store::{duration, spoken_duration, Totals, WeekDay};
 use crate::text::{self, Weight};
 use tiny_skia::{Pixmap, PixmapMut};
@@ -15,6 +16,7 @@ const PAD: f32 = 18.0;
 #[derive(Clone, Default, Hash)]
 pub struct View {
     pub status: String,
+    pub paused: bool,
     pub running: bool,
     pub waiting: bool,
     pub bucket: Option<Bucket>,
@@ -26,6 +28,7 @@ pub struct View {
 pub enum Action {
     Login,
     Awake,
+    Settings,
     Quit,
 }
 
@@ -38,6 +41,7 @@ pub struct UiState {
     pub awake: bool,
     /// No glass behind the window: paint a solid background.
     pub opaque: bool,
+    pub glass: Glass,
 }
 
 pub struct Frame {
@@ -64,7 +68,9 @@ impl View {
     }
 
     fn pill(&self) -> (&'static str, Bucket) {
-        if self.waiting {
+        if self.paused {
+            ("Paused", Bucket::Away)
+        } else if self.waiting {
             ("Waiting on you", Bucket::Waiting)
         } else if self.running {
             ("Running", self.bucket.filter(|b| *b != Bucket::Away && *b != Bucket::Solo).unwrap_or(Bucket::Watching))
@@ -91,19 +97,19 @@ impl View {
     }
 }
 
-struct Theme {
-    text: Rgba,
-    secondary: Rgba,
-    tertiary: Rgba,
-    card: Rgba,
-    card_edge: Rgba,
-    track: Rgba,
-    tint: Rgba,
-    base: Rgba,
-    hero: (Rgba, Rgba),
+pub struct Theme {
+    pub text: Rgba,
+    pub secondary: Rgba,
+    pub tertiary: Rgba,
+    pub card: Rgba,
+    pub card_edge: Rgba,
+    pub track: Rgba,
+    pub tint: Rgba,
+    pub base: Rgba,
+    pub hero: (Rgba, Rgba),
 }
 
-fn theme(dark: bool) -> Theme {
+pub fn theme(dark: bool) -> Theme {
     if dark {
         Theme {
             text: (255, 255, 255, 245),
@@ -131,6 +137,24 @@ fn theme(dark: bool) -> Theme {
     }
 }
 
+/// The theme for a window: on real glass the system acrylic already blurs and tints the desktop behind it, so we
+/// add little of our own. Smoked adds a dark smoke (dark mode) or a milky frost (light mode); Clear adds almost nothing.
+pub fn theme_for(dark: bool, opaque: bool, glass: Glass) -> Theme {
+    let mut th = theme(dark);
+    if !opaque {
+        let smoked = glass == Glass::Smoked;
+        th.tint = match (dark, smoked) {
+            (true, true) => (6, 8, 16, 120),
+            (true, false) => (6, 8, 16, 30),
+            (false, true) => (255, 255, 255, 90),
+            (false, false) => (255, 255, 255, 14),
+        };
+        th.card = if dark { (255, 255, 255, 14) } else { (255, 255, 255, 80) };
+        th.card_edge = if dark { (255, 255, 255, 34) } else { (255, 255, 255, 190) };
+    }
+    th
+}
+
 pub fn bucket_color(b: Bucket, dark: bool) -> Rgba {
     match (b, dark) {
         (Bucket::Watching, true) => (255, 159, 10, 255),
@@ -147,11 +171,11 @@ pub fn bucket_color(b: Bucket, dark: bool) -> Rgba {
 }
 
 /// Scales a colour's own alpha (unlike `alpha`, which sets it).
-fn fade(c: Rgba, f: f32) -> Rgba {
+pub fn fade(c: Rgba, f: f32) -> Rgba {
     (c.0, c.1, c.2, ((c.3 as f32) * f).clamp(0.0, 255.0).round() as u8)
 }
 
-fn lighten(c: Rgba, f: f32) -> Rgba {
+pub fn lighten(c: Rgba, f: f32) -> Rgba {
     let m = |x: u8| (x as f32 + (255.0 - x as f32) * f).round() as u8;
     (m(c.0), m(c.1), m(c.2), c.3)
 }
@@ -193,14 +217,7 @@ pub fn render_base_frame(view: &View, st: &UiState, dark: bool, scale: f32) -> F
     let (pw, ph) = ((W as f32 * s).round() as u32, (H as f32 * s).round() as u32);
     let mut pixmap = Pixmap::new(pw, ph).unwrap();
     let mut hits: Vec<([f32; 4], Action)> = Vec::new();
-    let mut th = theme(dark);
-    if !st.opaque {
-        // Real glass: the system acrylic already blurs and tints the desktop behind the window, so we add almost
-        // little of our own (a dark smoke in dark mode). The colours showing through are the user's, and the cards are just lifted a little.
-        th.tint = if dark { (6, 8, 16, 120) } else { (255, 255, 255, 18) };
-        th.card = if dark { (255, 255, 255, 14) } else { (255, 255, 255, 80) };
-        th.card_edge = if dark { (255, 255, 255, 34) } else { (255, 255, 255, 190) };
-    }
+    let th = theme_for(dark, st.opaque, st.glass);
     {
         let mut pm = pixmap.as_mut();
         let pm = &mut pm;
@@ -230,6 +247,7 @@ pub fn render_base_frame(view: &View, st: &UiState, dark: bool, scale: f32) -> F
         gfx::fill(pm, &gfx::rrect(px, 14.0 * s, pill_w, 24.0 * s, 12.0 * s), &gfx::solid(alpha(pc, 0.17)));
         gfx::stroke(pm, &gfx::rrect(px + 0.5, 14.5 * s, pill_w - 1.0, 23.0 * s, 11.5 * s), &gfx::solid(alpha(pc, 0.28)), s.max(1.0));
         gfx::fill(pm, &gfx::circle(px + 14.0 * s, 26.0 * s, 3.4 * s), &gfx::solid(pc));
+        gear_button(pm, &th, px / s - 10.0 - 15.0, 26.0, st.hover == Some(Action::Settings), s, &mut hits);
         text::draw(pm, Weight::Semibold, 11.5 * s, pill, px + 24.0 * s, 30.2 * s, 0.0, &text::solid(if dark { lighten(pc, 0.25) } else { pc }));
 
         // ---- hero: today's watching time
@@ -400,6 +418,36 @@ fn switch(pm: &mut PixmapMut, th: &Theme, dark: bool, x: f32, cy: f32, label: &s
     let ink = if hover { th.text } else { alpha(th.text, 0.82) };
     let lw = text::draw(pm, Weight::Regular, 12.5 * s, label, px + tw + 9.0 * s, (cy + 4.4) * s, 0.0, &text::solid(ink));
     hits.push(([x - 4.0, cy - 15.0, 34.0 + 9.0 + lw / s + 8.0, 30.0], action));
+}
+
+/// A round gear button for the header: eight teeth around a ring, like the Windows settings glyph.
+fn gear_button(pm: &mut PixmapMut, th: &Theme, cx: f32, cy: f32, hover: bool, s: f32, hits: &mut Vec<([f32; 4], Action)>) {
+    let (px, py) = (cx * s, cy * s);
+    gfx::fill(pm, &gfx::circle(px, py, 14.0 * s), &gfx::solid(if hover { fade(th.track, 1.9) } else { fade(th.track, 1.1) }));
+    let ink = if hover { th.text } else { th.secondary };
+    let (r_out, r_in) = (7.4 * s, 5.5 * s);
+    let mut b = tiny_skia::PathBuilder::new();
+    let steps = 16; // 8 teeth: out, out, in, in
+    for i in 0..steps * 2 {
+        let a = std::f32::consts::TAU * i as f32 / (steps * 2) as f32 - std::f32::consts::FRAC_PI_2;
+        let r = if (i / 2) % 2 == 0 { r_out } else { r_in };
+        let (x, y) = (px + r * a.cos(), py + r * a.sin());
+        if i == 0 { b.move_to(x, y) } else { b.line_to(x, y) }
+    }
+    b.close();
+    // the hub
+    let hub = 2.5 * s;
+    let mut k = 0;
+    while k < 24 {
+        let a = std::f32::consts::TAU * k as f32 / 24.0;
+        let (x, y) = (px + hub * a.cos(), py + hub * a.sin());
+        if k == 0 { b.move_to(x, y) } else { b.line_to(x, y) }
+        k += 1;
+    }
+    b.close();
+    let stroke = tiny_skia::Stroke { width: 1.5 * s, line_join: tiny_skia::LineJoin::Round, ..Default::default() };
+    pm.stroke_path(&b.finish().unwrap(), &gfx::solid(ink), &stroke, tiny_skia::Transform::identity(), None);
+    hits.push(([cx - 15.0, cy - 15.0, 30.0, 30.0], Action::Settings));
 }
 
 fn quit_button(pm: &mut PixmapMut, th: &Theme, cx: f32, cy: f32, hover: bool, s: f32, hits: &mut Vec<([f32; 4], Action)>) {

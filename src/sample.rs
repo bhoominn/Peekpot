@@ -5,6 +5,9 @@ use crate::procs::Processes;
 use crate::rule::*;
 use crate::sys;
 
+/// Set when the screen turns off (counts like a lock). Read by the sampling thread.
+pub static DISPLAY_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[derive(Clone)]
 pub struct Sample {
     pub turns: Vec<Turn>,

@@ -2,12 +2,12 @@
 
 pub const TICK: f64 = 15.0; // seconds between samples
 pub const ACTIVE: f64 = 60.0; // keyboard or mouse in the last minute: you're doing something
-pub const AWAY_AFTER: f64 = 5.0 * 60.0; // no input for 5 minutes: away, counted from your last input
+pub const AWAY_AFTER: f64 = 5.0 * 60.0; // default: no input for 5 minutes is away, counted from your last input (see settings)
 pub const QUIET_TURN: f64 = 5.0 * 60.0; // a running turn whose log goes quiet for 5 minutes stops counting
 pub const COMMAND_PROMPT: f64 = 5.0; // a shell command that hasn't started 5 s after the call is waiting for approval
 pub const QUICK_TOOL_PROMPT: f64 = 15.0; // a file read or edit still pending after 15 s is waiting for approval
 pub const LONGEST_WAIT: f64 = 30.0 * 60.0; // a prompt left unanswered for 30 minutes stops counting
-pub const DAY_START_HOUR: i64 = 5; // a day runs 5 AM to 5 AM, so a late night counts toward the day it started
+pub const DAY_START_HOUR: i64 = 5; // default: a day runs 5 AM to 5 AM, so a late night counts toward the day it started
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Bucket {
@@ -45,7 +45,12 @@ impl Bucket {
 
 /// Every sample goes to exactly one bucket.
 pub fn classify(locked: bool, idle: f64, agent_running: bool, agent_waiting: bool, in_agent_app: bool) -> Bucket {
-    if locked || idle >= AWAY_AFTER {
+    classify_with(crate::settings::away_after(), locked, idle, agent_running, agent_waiting, in_agent_app)
+}
+
+/// `away_after`: seconds without input before you count as away.
+pub fn classify_with(away_after: f64, locked: bool, idle: f64, agent_running: bool, agent_waiting: bool, in_agent_app: bool) -> Bucket {
+    if locked || idle >= away_after {
         return Bucket::Away;
     }
     if agent_waiting {
@@ -77,6 +82,12 @@ mod tests {
         assert_eq!(classify(true, 0.0, true, true, true), Bucket::Away);
         assert_eq!(classify(false, 300.0, true, true, true), Bucket::Away);
         assert_eq!(classify(false, 299.0, false, false, false), Bucket::Solo);
+    }
+
+    #[test]
+    fn away_threshold_is_adjustable() {
+        assert_eq!(classify_with(180.0, false, 200.0, false, false, false), Bucket::Away);
+        assert_eq!(classify_with(600.0, false, 400.0, false, false, false), Bucket::Solo);
     }
 
     #[test]

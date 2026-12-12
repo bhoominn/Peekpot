@@ -2,6 +2,7 @@
 
 use crate::app::App;
 use crate::pot;
+use crate::settings;
 use crate::render::{self, Action, UiState};
 use crate::sys;
 use std::cell::{Cell, RefCell};
@@ -25,9 +26,16 @@ const GUID_CONSOLE_DISPLAY_STATE: windows::core::GUID = windows::core::GUID::fro
 const TIMER: usize = 1;
 const ANIM: usize = 2;
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_SAMPLE: u32 = WM_APP + 2;
 const IDM_LOGIN: usize = 1;
 const IDM_AWAKE: usize = 2;
 const IDM_QUIT: usize = 3;
+const IDM_OPEN: usize = 4;
+const IDM_SETTINGS: usize = 5;
+const IDM_PAUSE_15: usize = 6;
+const IDM_PAUSE_60: usize = 7;
+const IDM_PAUSE_FOREVER: usize = 8;
+const IDM_RESUME: usize = 9;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -48,11 +56,24 @@ thread_local! {
     static ICON: Cell<(HICON, bool, bool)> = const { Cell::new((HICON(std::ptr::null_mut()), false, false)) };
 }
 
-fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+/// Dark or light, from the Theme setting (System follows Windows).
+pub fn flyout_hwnd() -> HWND {
+    FLYOUT.get()
+}
+
+pub fn is_dark() -> bool {
+    match settings::get().theme {
+        settings::Theme::System => sys::dark_theme().0,
+        settings::Theme::Dark => true,
+        settings::Theme::Light => false,
+    }
+}
+
+pub fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|c| c.try_borrow_mut().ok().and_then(|mut o| o.as_mut().map(f)))
 }
 
-pub fn run(trace: bool, open: bool) {
+pub fn run(trace: bool, open: bool, settings_window: bool) {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let hinst: HINSTANCE = GetModuleHandleW(None).unwrap().into();
@@ -72,6 +93,7 @@ pub fn run(trace: bool, open: bool) {
         class(w!("PeekpotFlyout"), Some(flyout_proc), CS_DROPSHADOW);
 
         TASKBAR_CREATED.set(RegisterWindowMessageW(w!("TaskbarCreated")));
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
         APP.with(|c| *c.borrow_mut() = Some(App::new(trace)));
 
         let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, w!("PeekpotMain"), w!("Peekpot"), WS_POPUP, 0, 0, 0, 0, None, None, Some(hinst), None).unwrap();
@@ -91,6 +113,14 @@ pub fn run(trace: bool, open: bool) {
         )
         .unwrap();
         MAIN.set(hwnd);
+        let main_raw = hwnd.0 as isize;
+        crate::sampler::start(move || {
+            let _ = PostMessageW(Some(HWND(main_raw as *mut _)), WM_SAMPLE, WPARAM(0), LPARAM(0));
+        });
+        // load the fonts now, so the first click on the tray icon doesn't pay for it
+        let _ = crate::text::measure(crate::text::Weight::Regular, 12.0, "Peekpot", 0.0);
+        let _ = crate::text::measure(crate::text::Weight::Semibold, 12.0, "Peekpot", 0.0);
+        let _ = crate::text::measure(crate::text::Weight::Light, 12.0, "0", 0.0);
         FLYOUT.set(flyout);
         let round = DWMWCP_ROUND;
         let _ = DwmSetWindowAttribute(flyout, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as *const _, 4);
@@ -116,6 +146,10 @@ pub fn run(trace: bool, open: bool) {
             let _ = PostMessageW(Some(hwnd), WM_TRAY, WPARAM(1), LPARAM(WM_LBUTTONUP as isize));
         }
 
+        if settings_window {
+            crate::settings_ui::open();
+        }
+
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
@@ -126,7 +160,14 @@ pub fn run(trace: bool, open: bool) {
 
 /// Takes a sample and updates the tray icon and tooltip.
 fn refresh() {
-    with_app(|a| a.tick());
+    crate::sampler::request(); // the result arrives as WM_SAMPLE
+}
+
+/// A sample finished on the sampling thread: record it and redraw.
+fn sample_ready() {
+    if let Some((s, t)) = crate::sampler::take_latest() {
+        with_app(|a| a.apply(s, t));
+    }
     update_tray();
     unsafe {
         let _ = InvalidateRect(Some(FLYOUT.get()), None, false);
@@ -151,19 +192,19 @@ fn tray_data(hwnd: HWND, flags: NOTIFY_ICON_DATA_FLAGS) -> NOTIFYICONDATAW {
 
 fn current_icon() -> (HICON, bool, bool) {
     let running = with_app(|a| a.running()).unwrap_or(false);
-    let dark = sys::dark_theme().1;
-    let (old, old_dark, old_running) = ICON.get();
-    if !old.is_invalid() && old_dark == dark && old_running == running {
-        return (old, dark, running);
+    let paused = with_app(|a| a.paused()).unwrap_or(false);
+    let (old, old_paused, old_running) = ICON.get();
+    if !old.is_invalid() && old_paused == paused && old_running == running {
+        return (old, paused, running);
     }
-    let icon = make_icon(dark, running);
-    ICON.set((icon, dark, running));
+    let icon = make_icon(paused, running);
+    ICON.set((icon, paused, running));
     unsafe {
         if !old.is_invalid() {
             let _ = DestroyIcon(old);
         }
     }
-    (icon, dark, running)
+    (icon, paused, running)
 }
 
 fn add_tray(hwnd: HWND) {
@@ -175,7 +216,7 @@ fn add_tray(hwnd: HWND) {
     }
 }
 
-fn update_tray() {
+pub fn update_tray() {
     let hwnd = MAIN.get();
     if hwnd.0.is_null() {
         return;
@@ -188,12 +229,16 @@ fn update_tray() {
     }
 }
 
-/// The glass-tile icon (same as the app icon), with steam while an agent runs. It reads on light and dark taskbars alike.
-fn make_icon(dark_taskbar: bool, running: bool) -> HICON {
+/// The glass-tile icon (same as the app icon), with steam while an agent runs, dimmed while paused.
+fn make_icon(paused: bool, running: bool) -> HICON {
     unsafe {
         let size = GetSystemMetrics(SM_CXSMICON).max(16);
-        let _ = dark_taskbar;
-        let pm = pot::tray_icon(size as u32, running);
+        let mut pm = pot::tray_icon(size as u32, running && !paused);
+        if paused {
+            for b in pm.data_mut() {
+                *b = (*b as f32 * 0.42) as u8; // dimmed while tracking is paused
+            }
+        }
 
         // straight-alpha BGRA for the icon's colour bitmap (it must not be selected into a DC)
         let mut bmi = BITMAPINFO::default();
@@ -252,7 +297,7 @@ fn toggle_flyout() {
             RECT { left: p.x, right: p.x, top: p.y, bottom: p.y }
         });
         let (cx, cy) = ((icon.left + icon.right) / 2, (icon.top + icon.bottom) / 2);
-        let scale = dpi_for_point(cx, cy) as f32 / 96.0;
+        let scale = dpi_for_point(cx, cy) as f32 / 96.0 * if settings::get().size == settings::Size::Roomy { 1.14 } else { 1.0 };
         let (w, h) = ((render::W as f32 * scale).round() as i32, (render::H as f32 * scale).round() as i32);
 
         let mon = MonitorFromPoint(POINT { x: cx, y: cy }, MONITOR_DEFAULTTONEAREST);
@@ -270,7 +315,7 @@ fn toggle_flyout() {
         LOGIN.set(sys::open_at_login());
         HOVER.set(None);
         OPENED.set(Some(Instant::now()));
-        let dark: i32 = sys::dark_theme().0 as i32;
+        let dark: i32 = is_dark() as i32;
         let _ = DwmSetWindowAttribute(fly, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as *const _, 4);
         let start_y = y + (14.0 * scale) as i32;
         let _ = SetWindowPos(fly, Some(HWND_TOPMOST), x, start_y, w, h, SWP_SHOWWINDOW);
@@ -290,7 +335,7 @@ fn hide_flyout() {
     }
 }
 
-fn quit() {
+pub fn quit() {
     unsafe {
         let hwnd = MAIN.get();
         let nid = tray_data(hwnd, NIF_ICON);
@@ -311,15 +356,29 @@ fn do_action(a: Action) {
                 }
             }
             LOGIN.set(sys::open_at_login());
+            crate::settings_ui::refresh();
         }
         Action::Awake => {
             with_app(|app| {
                 let on = !app.keep_awake;
                 app.set_keep_awake(on);
             });
+            crate::settings_ui::refresh();
+        }
+        Action::Settings => {
+            hide_flyout();
+            crate::settings_ui::open();
+            return;
         }
         Action::Quit => quit(),
     }
+    unsafe {
+        let _ = InvalidateRect(Some(FLYOUT.get()), None, false);
+    }
+}
+
+/// Redraws the flyout after something it shows changed (pause, settings, history).
+pub fn flyout_changed() {
     unsafe {
         let _ = InvalidateRect(Some(FLYOUT.get()), None, false);
     }
@@ -331,7 +390,20 @@ fn show_menu() {
         let Ok(menu) = CreatePopupMenu() else { return };
         let login = sys::open_at_login();
         let awake = with_app(|a| a.keep_awake).unwrap_or(true);
+        let paused = with_app(|a| a.paused()).unwrap_or(false);
         let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
+        let _ = AppendMenuW(menu, MF_STRING, IDM_OPEN, w!("Open Peekpot"));
+        let _ = AppendMenuW(menu, MF_STRING, IDM_SETTINGS, w!("Settings…"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        if paused {
+            let _ = AppendMenuW(menu, MF_STRING, IDM_RESUME, w!("Resume tracking"));
+        } else if let Ok(sub) = CreatePopupMenu() {
+            let _ = AppendMenuW(sub, MF_STRING, IDM_PAUSE_15, w!("For 15 minutes"));
+            let _ = AppendMenuW(sub, MF_STRING, IDM_PAUSE_60, w!("For 1 hour"));
+            let _ = AppendMenuW(sub, MF_STRING, IDM_PAUSE_FOREVER, w!("Until I resume"));
+            let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Pause tracking"));
+        }
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING | check(login), IDM_LOGIN, w!("Open at Login"));
         let _ = AppendMenuW(menu, MF_STRING | check(awake), IDM_AWAKE, w!("Keep PC Awake While Agents Run"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -341,16 +413,37 @@ fn show_menu() {
         let _ = SetForegroundWindow(hwnd);
         let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_RIGHTALIGN, p.x, p.y, Some(0), hwnd, None).0 as usize;
         let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
-        let _ = DestroyMenu(menu);
+        let _ = DestroyMenu(menu); // also frees the Pause submenu
         match cmd {
+            IDM_OPEN => toggle_flyout(),
+            IDM_SETTINGS => crate::settings_ui::open(),
+            IDM_PAUSE_15 | IDM_PAUSE_60 | IDM_PAUSE_FOREVER => {
+                let secs = match cmd {
+                    IDM_PAUSE_15 => Some(15.0 * 60.0),
+                    IDM_PAUSE_60 => Some(60.0 * 60.0),
+                    _ => None,
+                };
+                with_app(|a| a.pause(secs));
+                update_tray();
+                flyout_changed();
+            }
+            IDM_RESUME => {
+                with_app(|a| a.resume());
+                update_tray();
+                flyout_changed();
+                refresh();
+            }
             IDM_LOGIN => {
                 if let Err(e) = sys::set_open_at_login(!login) {
                     let msg: Vec<u16> = format!("Couldn’t change Open at Login.\n\n{e}\0").encode_utf16().collect();
                     MessageBoxW(Some(hwnd), PCWSTR(msg.as_ptr()), w!("Peekpot"), MB_OK | MB_ICONWARNING);
                 }
+                crate::settings_ui::refresh();
             }
             IDM_AWAKE => {
                 with_app(|a| a.set_keep_awake(!awake));
+                crate::settings_ui::refresh();
+                flyout_changed();
             }
             IDM_QUIT => quit(),
             _ => {}
@@ -362,6 +455,10 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     match msg {
         WM_TIMER if wp.0 == TIMER => {
             refresh();
+            LRESULT(0)
+        }
+        WM_SAMPLE => {
+            sample_ready();
             LRESULT(0)
         }
         WM_TRAY => {
@@ -376,7 +473,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let s = &*(lp.0 as *const POWERBROADCAST_SETTING);
             if s.PowerSetting == GUID_CONSOLE_DISPLAY_STATE && s.DataLength >= 1 {
                 let off = s.Data[0] == 0;
-                with_app(|a| a.display_off = off);
+                crate::sample::DISPLAY_OFF.store(off, std::sync::atomic::Ordering::Relaxed);
             }
             LRESULT(1)
         }
@@ -472,16 +569,16 @@ const VK_ESCAPE_CODE: usize = 0x1B;
 unsafe fn paint_flyout(hwnd: HWND, hdc: HDC) {
     let view = with_app(|a| a.view()).unwrap_or_default();
     let awake = with_app(|a| a.keep_awake).unwrap_or(true);
-    let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
-    SCALE.set(scale);
+    let scale = SCALE.get().max(0.5);
+    let _ = hwnd;
     let t = OPENED.get().map(|o| o.elapsed().as_secs_f32()).unwrap_or(0.0);
-    let st = UiState { t, hover: HOVER.get(), login: LOGIN.get(), awake, opaque: OPAQUE.get() };
-    let dark = sys::dark_theme().0;
+    let st = UiState { t, hover: HOVER.get(), login: LOGIN.get(), awake, opaque: OPAQUE.get(), glass: settings::get().glass };
+    let dark = is_dark();
     // The still layer is cached; only the pot, steam and pulses are redrawn per frame.
     let key = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (&view, st.hover.map(|a| a as u8), st.login, st.awake, st.opaque, dark, scale.to_bits()).hash(&mut h);
+        (&view, st.hover.map(|a| a as u8), st.login, st.awake, st.opaque, st.glass as u8, dark, scale.to_bits()).hash(&mut h);
         h.finish()
     };
     let mut frame = CACHE.with(|c| {
@@ -499,7 +596,7 @@ unsafe fn paint_flyout(hwnd: HWND, hdc: HDC) {
 }
 
 /// Copies a premultiplied RGBA pixmap to the window, keeping its alpha so the glass shows through.
-unsafe fn present(hdc: HDC, pm: &Pixmap) {
+pub(crate) unsafe fn present(hdc: HDC, pm: &Pixmap) {
     let (w, h) = (pm.width() as i32, pm.height() as i32);
     let mut bmi = BITMAPINFO::default();
     bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;

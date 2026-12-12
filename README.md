@@ -36,15 +36,40 @@ Agents *run*, you *work*: **watching is time when an agent was running and you w
 
 ## Using it
 
-The pot sits in the notification area, and steams (orange) while an agent runs. Hover for today's watching time. **Left-click** for the flyout (today by bucket, and the pot for the last 7 days); Open at login, Keep awake and Quit are switches along its bottom edge. **Right-click** the icon for the same options as a menu.
+The pot sits in the notification area, and steams (orange) while an agent runs. Hover for today's watching time. **Left-click** for the flyout (today by bucket, and the pot for the last 7 days); Open at login, Keep awake and Quit are switches along its bottom edge.
+
+**Right-click** the icon for the menu:
+
+| Item | What it does |
+|---|---|
+| Open Peekpot | Opens the flyout (same as left-click). |
+| Settings… | Opens the Settings window. |
+| Pause tracking | For 15 minutes, 1 hour, or until you resume. Nothing is recorded while paused, keep-awake is released and the icon dims. |
+| Open at Login, Keep PC Awake | Quick toggles (also in Settings). |
+| Quit Peekpot | |
 
 Windows 11 hides new tray icons: open the **^** overflow and drag the pot onto the taskbar to keep it visible.
+
+## Settings
+
+<p align="center">
+  <img src="docs/settings-dark.png" width="330" alt="Settings, dark">
+  <img src="docs/settings-light.png" width="330" alt="Settings, light">
+</p>
+
+Settings opens from the tray menu in its own glass window (drag it by the header; Esc or the back arrow closes it). Changes apply immediately and are saved to `%APPDATA%\Peekpot\settings.json`.
+
+- **Appearance:** Theme (System, Dark, Light), Glass (Clear, Smoked), Size (Compact, Roomy).
+- **Tracking:** which agents to watch, how long without input counts as away (3, 5 or 10 minutes), and when a day starts (midnight, 3, 5 or 6 AM).
+- **App:** Open at login, Keep PC awake, and whether the tray tooltip shows today's time.
+- **Data:** open the history folder, move it somewhere else, export every day as a CSV, or clear all history (asks first).
+- **Help:** a plain-words explanation of the five buckets, a link to the project and to feedback, and Reset to defaults.
 
 ## Privacy
 
 - No network code, accounts, analytics or tracking.
 - It reads: seconds since your last input (a number), the front app's process name, the process list, and the end of recently written agent logs (nothing is kept).
-- It writes `%APPDATA%\Peekpot\history.json` (seconds per bucket per day) and `settings.json`. Delete them to start over.
+- It writes `%APPDATA%\Peekpot\history.json` (seconds per bucket per day; the folder can be changed in Settings) and `settings.json`. Delete them to start over.
 - No special permissions.
 
 ## Build
@@ -68,6 +93,7 @@ The app has no console, so run these from a terminal (output appears there):
 .\target\release\peekpot.exe --preview docs --demo  # render the flyout (light and dark) with sample data; drop --demo for your real data
 .\target\release\peekpot.exe --icon assets\peekpot.ico
 .\target\release\peekpot.exe --open       # start and open the flyout, and keep it up (handy for screenshots)
+.\target\release\peekpot.exe --settings   # start and open the Settings window
 ```
 
 ## Known limits
