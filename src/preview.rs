@@ -107,7 +107,7 @@ fn blur(pm: &mut Pixmap, radius: usize) {
     }
 }
 
-fn compose(frame: &Pixmap, wall: &mut Pixmap, x: i32, y: i32, scale: f32) {
+fn compose(frame: &Pixmap, wall: &mut Pixmap, x: i32, y: i32, scale: f32, dark: bool) {
     let (fw, fh) = (frame.width(), frame.height());
     // the wallpaper behind the window, blurred like acrylic
     let mut bg = Pixmap::new(fw, fh).unwrap();
@@ -116,6 +116,12 @@ fn compose(frame: &Pixmap, wall: &mut Pixmap, x: i32, y: i32, scale: f32) {
         bg.data_mut()[row * fw as usize * 4..(row + 1) * fw as usize * 4].copy_from_slice(&wall.data()[src..src + fw as usize * 4]);
     }
     blur(&mut bg, (14.0 * scale) as usize);
+    // the system's own acrylic tint over the blur
+    {
+        let mut m = bg.as_mut();
+        let t = if dark { (32, 32, 32, 130) } else { (246, 246, 246, 140) };
+        m.fill_rect(Rect::from_xywh(0.0, 0.0, fw as f32, fh as f32).unwrap(), &gfx::solid(t), Transform::identity(), None);
+    }
     let (xf, yf) = (x as f32, y as f32);
     let (ww, wh) = (wall.width(), wall.height());
     let shape = gfx::rrect(xf, yf, fw as f32, fh as f32, 8.0 * scale);
@@ -143,7 +149,7 @@ pub fn run(dir: &str, demo: bool) {
         let (fw, fh) = (frame.pixmap.width(), frame.pixmap.height());
         let mut wall = wallpaper(fw + margin * 2, fh + margin * 2, dark);
         let t0 = std::time::Instant::now();
-        compose(&frame.pixmap, &mut wall, margin as i32, margin as i32, scale);
+        compose(&frame.pixmap, &mut wall, margin as i32, margin as i32, scale, dark);
         let path = std::path::Path::new(dir).join(if dark { "preview-dark.png" } else { "preview-light.png" });
         wall.save_png(&path).expect("write preview");
         println!("Wrote {} (compose {} ms)", path.display(), t0.elapsed().as_millis());

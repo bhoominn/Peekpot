@@ -193,7 +193,14 @@ pub fn render_base_frame(view: &View, st: &UiState, dark: bool, scale: f32) -> F
     let (pw, ph) = ((W as f32 * s).round() as u32, (H as f32 * s).round() as u32);
     let mut pixmap = Pixmap::new(pw, ph).unwrap();
     let mut hits: Vec<([f32; 4], Action)> = Vec::new();
-    let th = theme(dark);
+    let mut th = theme(dark);
+    if !st.opaque {
+        // Real glass: the system acrylic already blurs and tints the desktop behind the window, so we add almost
+        // little of our own (a dark smoke in dark mode). The colours showing through are the user's, and the cards are just lifted a little.
+        th.tint = if dark { (6, 8, 16, 120) } else { (255, 255, 255, 18) };
+        th.card = if dark { (255, 255, 255, 14) } else { (255, 255, 255, 80) };
+        th.card_edge = if dark { (255, 255, 255, 34) } else { (255, 255, 255, 190) };
+    }
     {
         let mut pm = pixmap.as_mut();
         let pm = &mut pm;
@@ -202,9 +209,14 @@ pub fn render_base_frame(view: &View, st: &UiState, dark: bool, scale: f32) -> F
 
         // ---- the pane: a tint over the glass, with soft colour in two corners
         gfx::fill(pm, &win, &gfx::solid(if st.opaque { th.base } else { th.tint }));
-        let glow_a = if dark { 70 } else { 58 };
-        gfx::glow(pm, 40.0 * s, 70.0 * s, 250.0 * s, (255, 150, 30, glow_a), Some(&wmask));
-        gfx::glow(pm, (W as f32 - 20.0) * s, (H as f32 - 90.0) * s, 260.0 * s, (150, 90, 255, glow_a * 3 / 4), Some(&wmask));
+        if st.opaque {
+            let glow_a = if dark { 70 } else { 58 };
+            gfx::glow(pm, 40.0 * s, 70.0 * s, 250.0 * s, (255, 150, 30, glow_a), Some(&wmask));
+            gfx::glow(pm, (W as f32 - 20.0) * s, (H as f32 - 90.0) * s, 260.0 * s, (150, 90, 255, glow_a * 3 / 4), Some(&wmask));
+        } else {
+            // just a faint warm light behind the big number
+            gfx::glow(pm, 70.0 * s, 100.0 * s, 170.0 * s, (255, 150, 30, if dark { 26 } else { 20 }), Some(&wmask));
+        }
         gfx::stroke(pm, &gfx::rrect(0.5 * s, 0.5 * s, pw as f32 - s, ph as f32 - s, 8.0 * s), &gfx::shaded(gfx::vgrad(0.0, alpha((255, 255, 255, 255), if dark { 0.20 } else { 0.9 }), ph as f32, alpha((255, 255, 255, 255), if dark { 0.05 } else { 0.35 }))), s.max(1.0));
 
         // ---- header: mark, wordmark, status pill
